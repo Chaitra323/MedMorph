@@ -1,3 +1,4 @@
+
 import React, { useState } from "react";
 import Papa from "papaparse";
 import * as XLSX from "xlsx";
@@ -11,6 +12,8 @@ import {
   ArrowRight,
 } from "lucide-react";
 
+import "./index.css";
+
 const API_URL = "https://medmorph.onrender.com/morph";
 
 function Morphing() {
@@ -19,35 +22,29 @@ function Morphing() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
-  const [originalPreview, setOriginalPreview] = useState(null);
-  const [morphedPreview, setMorphedPreview] = useState(null);
+  const [originalPreview, setOriginalPreview] = useState([]);
+  const [morphedPreview, setMorphedPreview] = useState([]);
 
   const [generatedBlob, setGeneratedBlob] = useState(null);
-  const [downloadName, setDownloadName] = useState("");
+  const [downloadName, setDownloadName] = useState("morphed_dataset.csv");
 
   const [totalRecords, setTotalRecords] = useState(0);
   const [totalColumns, setTotalColumns] = useState(0);
 
-  const previewLimit = 10;
-
-  // Parse CSV or Excel files for preview
-  const parseFile = async (inputFile) => {
-    const extension = inputFile.name.split(".").pop().toLowerCase();
+  // Parse CSV and Excel files
+  const parseFile = async (selectedFile) => {
+    const extension = selectedFile.name.split(".").pop().toLowerCase();
 
     if (extension === "csv") {
-      const text = await inputFile.text();
-
       return new Promise((resolve, reject) => {
-        Papa.parse(text, {
+        Papa.parse(selectedFile, {
           header: true,
           skipEmptyLines: true,
-          complete: (result) => {
-            const columns = result.meta.fields || [];
-            resolve({
-              columns,
-              rows: result.data.slice(0, previewLimit),
-              totalRows: result.data.length,
-            });
+          complete: (results) => {
+            if (results.errors.length > 0) {
+              console.warn("CSV parsing warnings:", results.errors);
+            }
+            resolve(results.data);
           },
           error: reject,
         });
@@ -55,30 +52,13 @@ function Morphing() {
     }
 
     if (extension === "xlsx" || extension === "xls") {
-      const buffer = await inputFile.arrayBuffer();
+      const buffer = await selectedFile.arrayBuffer();
       const workbook = XLSX.read(buffer, { type: "array" });
-      const sheet = workbook.Sheets[workbook.SheetNames[0]];
+      const worksheet = workbook.Sheets[workbook.SheetNames[0]];
 
-      const data = XLSX.utils.sheet_to_json(sheet, {
-        header: 1,
+      return XLSX.utils.sheet_to_json(worksheet, {
         defval: "",
       });
-
-      const columns = (data[0] || []).map((value) => String(value));
-
-      return {
-        columns,
-        rows: data.slice(1, previewLimit + 1).map((row) => {
-          const record = {};
-
-          columns.forEach((column, index) => {
-            record[column] = row[index] ?? "";
-          });
-
-          return record;
-        }),
-        totalRows: Math.max(data.length - 1, 0),
-      };
     }
 
     throw new Error("Please upload a CSV or Excel file.");
@@ -92,43 +72,37 @@ function Morphing() {
 
     setError("");
     setSuccess("");
+    setFile(null);
     setGeneratedBlob(null);
-    setMorphedPreview(null);
-    setOriginalPreview(null);
-    setTotalRecords(0);
-    setTotalColumns(0);
-
-    const extension = selectedFile.name.split(".").pop().toLowerCase();
-
-    if (!["csv", "xlsx", "xls"].includes(extension)) {
-      setError("Unsupported file format. Please upload CSV or Excel.");
-      setFile(null);
-      return;
-    }
+    setMorphedPreview([]);
+    setOriginalPreview([]);
 
     try {
-      setFile(selectedFile);
+      const data = await parseFile(selectedFile);
 
-      const preview = await parseFile(selectedFile);
-      setOriginalPreview(preview);
+      if (!data || data.length === 0) {
+        throw new Error("The uploaded file is empty.");
+      }
+
+      setFile(selectedFile);
+      setOriginalPreview(data.slice(0, 10));
     } catch (err) {
-      setFile(null);
-      setError("Unable to read the selected file. Please check the file format.");
+      setError(err.message || "Unable to read the uploaded file.");
     }
   };
 
-  // Generate morphed dataset
+  // Morph dataset
   const handleMorph = async () => {
     if (!file) {
-      setError("Please select a dataset first.");
+      setError("Please upload a dataset first.");
       return;
     }
 
     setLoading(true);
     setError("");
     setSuccess("");
-    setMorphedPreview(null);
     setGeneratedBlob(null);
+    setMorphedPreview([]);
 
     try {
       const formData = new FormData();
@@ -140,55 +114,57 @@ function Morphing() {
       });
 
       if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(errorText || "Dataset morphing failed.");
+        const message = await response.text();
+        throw new Error(message || "Dataset morphing failed.");
       }
 
       const blob = await response.blob();
 
-      const contentDisposition = response.headers.get(
-        "Content-Disposition"
+      if (!blob || blob.size === 0) {
+        throw new Error("The server returned an empty file.");
+      }
+
+      // Determine filename
+      const disposition = response.headers.get("Content-Disposition");
+
+      let filename = file.name.replace(
+        /\.(csv|xlsx|xls)$/i,
+        "_morphed.csv"
       );
 
-      let filename = `morphed_${file.name}`;
-
-      if (contentDisposition) {
-        const match = contentDisposition.match(
-          /filename="?([^"]+)"?/i
-        );
-
+      if (disposition) {
+        const match = disposition.match(/filename="?([^"]+)"?/i);
         if (match && match[1]) {
           filename = match[1];
         }
       }
 
-      // Parse generated dataset for preview
-      const previewFile = new File([blob], filename, {
-        type: blob.type,
-      });
-
-      const preview = await parseFile(previewFile);
-
-      setGeneratedBlob(blob);
+      // Save generated file
       setDownloadName(filename);
-      setMorphedPreview(preview);
+      setGeneratedBlob(blob);
 
+      // Read statistics
       setTotalRecords(
-        Number(response.headers.get("X-Total-Records")) ||
-          preview.totalRows
+        Number(response.headers.get("X-Total-Records")) || 0
       );
 
       setTotalColumns(
-        Number(response.headers.get("X-Total-Columns")) ||
-          preview.columns.length
+        Number(response.headers.get("X-Total-Columns")) || 0
       );
 
-      setSuccess("Dataset successfully morphed!");
+      // Parse generated file for preview
+      const generatedFile = new File([blob], filename, {
+        type: blob.type,
+      });
+
+      const data = await parseFile(generatedFile);
+
+      setMorphedPreview(data.slice(0, 10));
+
+      setSuccess("Dataset successfully morphed! Your file is ready to download.");
     } catch (err) {
-      console.error("Morphing error:", err);
-      setError(
-        err.message || "Something went wrong while morphing the dataset."
-      );
+      setGeneratedBlob(null);
+      setError(err.message || "Something went wrong during morphing.");
     } finally {
       setLoading(false);
     }
@@ -196,493 +172,387 @@ function Morphing() {
 
   // Download generated dataset
   const handleDownload = () => {
-    if (!generatedBlob) return;
+    if (!generatedBlob) {
+      setError("No morphed dataset available.");
+      return;
+    }
 
-    const url = window.URL.createObjectURL(generatedBlob);
-    const link = document.createElement("a");
+    try {
+      const url = window.URL.createObjectURL(generatedBlob);
 
-    link.href = url;
-    link.download = downloadName;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = downloadName;
+      link.style.display = "none";
 
-    window.URL.revokeObjectURL(url);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+
+      // Revoke URL after browser starts downloading
+      setTimeout(() => {
+        window.URL.revokeObjectURL(url);
+      }, 1000);
+    } catch (err) {
+      setError("Unable to download the generated dataset.");
+    }
   };
 
   // Preview table
-  const renderPreviewTable = (preview) => {
-    if (!preview || !preview.columns.length) {
-      return <p>No preview available.</p>;
+  const renderPreviewTable = (data) => {
+    if (!data || data.length === 0) {
+      return (
+        <div className="empty-state">
+          No preview data available.
+        </div>
+      );
     }
 
+    const columns = Object.keys(data[0]);
+
     return (
-      <>
-        <div style={styles.tableContainer}>
-          <table style={styles.table}>
-            <thead>
-              <tr>
-                {preview.columns.map((column, index) => (
-                  <th key={index} style={styles.th}>
-                    {column}
-                  </th>
+      <div className="table-container" style={{ overflowX: "auto" }}>
+        <table
+          style={{
+            width: "100%",
+            borderCollapse: "collapse",
+            minWidth: "600px",
+          }}
+        >
+          <thead>
+            <tr>
+              {columns.map((column, index) => (
+                <th
+                  key={index}
+                  style={{
+                    padding: "12px",
+                    textAlign: "left",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {column}
+                </th>
+              ))}
+            </tr>
+          </thead>
+
+          <tbody>
+            {data.map((row, rowIndex) => (
+              <tr key={rowIndex}>
+                {columns.map((column, colIndex) => (
+                  <td
+                    key={colIndex}
+                    style={{
+                      padding: "12px",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {String(row[column] ?? "")}
+                  </td>
                 ))}
               </tr>
-            </thead>
-
-            <tbody>
-              {preview.rows.map((row, rowIndex) => (
-                <tr key={rowIndex}>
-                  {preview.columns.map((column, columnIndex) => (
-                    <td key={columnIndex} style={styles.td}>
-                      {String(row[column] ?? "")}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        <p style={styles.previewNote}>
-          Showing {preview.rows.length} of {preview.totalRows} records
-        </p>
-      </>
+            ))}
+          </tbody>
+        </table>
+      </div>
     );
   };
 
   return (
-    <div style={styles.page}>
-      <div style={styles.header}>
-        <h1 style={styles.heading}>Medical Data Morphing</h1>
+    <div className="page-container">
 
-        <p style={styles.subtitle}>
-          Transform medical datasets into synthetic datasets for secure
-          software testing.
-        </p>
+      {/* Page Heading */}
+      <div className="page-heading">
+        <div>
+          <h1>Data Morphing</h1>
+          <p>
+            Transform medical datasets into synthetic datasets
+            for secure software testing.
+          </p>
+        </div>
       </div>
 
       {/* Upload Section */}
-      <div style={styles.uploadCard}>
-        <div style={styles.uploadIcon}>
-          <Upload size={30} />
+      <div className="panel">
+        <div className="panel-header">
+          <h2>
+            <Upload size={20} style={{ marginRight: "8px" }} />
+            Upload Medical Dataset
+          </h2>
         </div>
 
-        <h2 style={styles.sectionHeading}>Upload Medical Dataset</h2>
+        <div style={{ padding: "20px" }}>
+          <label
+            htmlFor="morph-file"
+            style={{
+              display: "block",
+              padding: "30px",
+              border: "2px dashed #94a3b8",
+              borderRadius: "10px",
+              textAlign: "center",
+              cursor: "pointer",
+            }}
+          >
+            <FileSpreadsheet
+              size={38}
+              style={{ marginBottom: "10px" }}
+            />
 
-        <p style={styles.description}>
-          Select a CSV or Excel dataset to identify and morph its data.
-        </p>
+            <p style={{ fontWeight: "600" }}>
+              Click to upload your dataset
+            </p>
 
-        <label style={styles.fileLabel}>
-          <FileSpreadsheet size={18} />
-          Choose Dataset
+            <p style={{ fontSize: "13px", color: "#64748b" }}>
+              Supported formats: CSV, XLSX, XLS
+            </p>
 
-          <input
-            type="file"
-            accept=".csv,.xlsx,.xls"
-            onChange={handleFileChange}
-            style={{ display: "none" }}
-          />
-        </label>
+            <input
+              id="morph-file"
+              type="file"
+              accept=".csv,.xlsx,.xls"
+              onChange={handleFileChange}
+              style={{ display: "none" }}
+            />
+          </label>
 
-        {file && (
-          <div style={styles.fileInfo}>
-            <CheckCircle size={17} color="#16a34a" />
-            <span>{file.name}</span>
-          </div>
-        )}
-
-        <button
-          onClick={handleMorph}
-          disabled={!file || loading}
-          style={{
-            ...styles.morphButton,
-            opacity: !file || loading ? 0.6 : 1,
-            cursor: !file || loading ? "not-allowed" : "pointer",
-          }}
-        >
-          {loading ? (
-            <>
-              <RefreshCw size={18} />
-              Processing Dataset...
-            </>
-          ) : (
-            <>
-              Start Data Morphing
-              <ArrowRight size={18} />
-            </>
+          {file && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "10px",
+                marginTop: "15px",
+              }}
+            >
+              <FileSpreadsheet size={20} />
+              <span style={{ fontWeight: "600" }}>
+                {file.name}
+              </span>
+              <CheckCircle color="green" size={18} />
+            </div>
           )}
-        </button>
 
-        {error && (
-          <div style={styles.error}>
-            <AlertCircle size={18} />
-            {error}
+          <div style={{ marginTop: "20px" }}>
+            <button
+              type="button"
+              onClick={handleMorph}
+              disabled={!file || loading}
+              style={{
+                backgroundColor: "#2563eb",
+                color: "#ffffff",
+                padding: "12px 24px",
+                border: "none",
+                borderRadius: "8px",
+                cursor: !file || loading ? "not-allowed" : "pointer",
+                opacity: !file || loading ? 0.6 : 1,
+                fontSize: "15px",
+                fontWeight: "600",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "8px",
+              }}
+            >
+              {loading ? (
+                <>
+                  <RefreshCw size={18} className="spin" />
+                  Morphing Dataset...
+                </>
+              ) : (
+                <>
+                  Morph Dataset
+                  <ArrowRight size={18} />
+                </>
+              )}
+            </button>
           </div>
-        )}
 
-        {success && (
-          <div style={styles.success}>
-            <CheckCircle size={18} />
-            {success}
-          </div>
-        )}
+          {error && (
+            <div
+              style={{
+                color: "#dc2626",
+                marginTop: "15px",
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+              }}
+            >
+              <AlertCircle size={18} />
+              {error}
+            </div>
+          )}
+
+          {success && (
+            <div
+              style={{
+                color: "#16a34a",
+                marginTop: "15px",
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+              }}
+            >
+              <CheckCircle size={18} />
+              {success}
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Results Section */}
-      {morphedPreview && (
-        <div style={styles.resultsSection}>
-          <h2 style={styles.resultsHeading}>Morphing Results</h2>
+      {/* Original Dataset Preview */}
+      {originalPreview.length > 0 && (
+        <div className="panel" style={{ marginTop: "25px" }}>
+          <div className="panel-header">
+            <h2>Original Dataset Preview</h2>
+          </div>
+
+          {renderPreviewTable(originalPreview)}
+
+          <p style={{
+            padding: "12px 20px",
+            fontSize: "13px",
+            color: "#64748b",
+          }}>
+            Showing first 10 records.
+          </p>
+        </div>
+      )}
+
+      {/* Morphing Results */}
+      {generatedBlob && (
+        <div style={{ marginTop: "25px" }}>
 
           {/* Statistics */}
-          <div style={styles.statsGrid}>
-            <div style={styles.statCard}>
-              <span style={styles.statNumber}>
-                {totalRecords.toLocaleString()}
-              </span>
-              <span style={styles.statLabel}>Total Records</span>
+          <div className="stats-grid">
+            <div className="stat-card">
+              <div className="stat-icon blue">
+                <FileSpreadsheet size={22} />
+              </div>
+              <div>
+                <h3>{totalRecords.toLocaleString()}</h3>
+                <p>Total Records</p>
+              </div>
             </div>
 
-            <div style={styles.statCard}>
-              <span style={styles.statNumber}>
-                {totalColumns.toLocaleString()}
-              </span>
-              <span style={styles.statLabel}>Total Columns</span>
-            </div>
-
-            <div style={styles.statCard}>
-              <span style={styles.statNumber}>2</span>
-              <span style={styles.statLabel}>Dataset Versions</span>
+            <div className="stat-card">
+              <div className="stat-icon green">
+                <CheckCircle size={22} />
+              </div>
+              <div>
+                <h3>{totalColumns.toLocaleString()}</h3>
+                <p>Total Columns</p>
+              </div>
             </div>
           </div>
 
-          {/* Original and Morphed Dataset */}
-          <div style={styles.comparisonGrid}>
-            <div style={styles.previewCard}>
-              <div style={styles.previewHeader}>
-                <h3>Original Dataset</h3>
-                <span style={styles.originalBadge}>Original</span>
-              </div>
-
-              <p style={styles.fileName}>
-                {file?.name}
-              </p>
-
-              {renderPreviewTable(originalPreview)}
-            </div>
-
-            <div style={styles.previewCard}>
-              <div style={styles.previewHeader}>
-                <h3>Morphed Dataset</h3>
-                <span style={styles.morphedBadge}>Synthetic</span>
-              </div>
-
-              <p style={styles.fileName}>
-                {downloadName}
-              </p>
-
-              {renderPreviewTable(morphedPreview)}
-            </div>
-          </div>
-
-          {/* Download */}
-          <div style={styles.downloadSection}>
-            <CheckCircle size={22} color="#16a34a" />
-
-            <div style={{ flex: 1 }}>
-              <h3 style={{ margin: "0 0 5px" }}>
-                Synthetic Dataset Created
+          {/* Separate Download Section */}
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "15px",
+              padding: "22px",
+              marginTop: "25px",
+              marginBottom: "20px",
+              backgroundColor: "#eff6ff",
+              border: "2px solid #2563eb",
+              borderRadius: "12px",
+              position: "relative",
+              zIndex: 10,
+            }}
+          >
+            <div>
+              <h3 style={{
+                margin: "0 0 6px 0",
+                color: "#1e40af",
+              }}>
+                <CheckCircle
+                  size={19}
+                  style={{ verticalAlign: "middle", marginRight: "7px" }}
+                />
+                Dataset Ready!
               </h3>
 
-              <p style={{ margin: 0, color: "#64748b" }}>
-                Your morphed dataset is ready to download.
+              <p style={{
+                margin: 0,
+                color: "#475569",
+                fontSize: "13px",
+              }}>
+                Your synthetic dataset has been generated successfully.
               </p>
             </div>
 
             <button
+              type="button"
               onClick={handleDownload}
-              style={styles.downloadButton}
+              style={{
+                all: "unset",
+                boxSizing: "border-box",
+                display: "inline-flex",
+                visibility: "visible",
+                opacity: 1,
+                alignItems: "center",
+                justifyContent: "center",
+                gap: "10px",
+                backgroundColor: "#2563eb",
+                color: "#ffffff",
+                padding: "14px 24px",
+                borderRadius: "8px",
+                cursor: "pointer",
+                fontSize: "15px",
+                fontWeight: "700",
+                minHeight: "48px",
+                position: "relative",
+                zIndex: 20,
+              }}
             >
-              <Download size={18} />
-              Download Dataset
+              <Download size={20} />
+              Download Morphed Dataset
             </button>
+          </div>
+
+          {/* Morphed Dataset Preview */}
+          <div className="panel">
+            <div className="panel-header">
+              <h2>
+                <CheckCircle
+                  color="#16a34a"
+                  size={20}
+                  style={{
+                    marginRight: "8px",
+                    verticalAlign: "middle",
+                  }}
+                />
+                Morphed Dataset Preview
+              </h2>
+            </div>
+
+            {renderPreviewTable(morphedPreview)}
+
+            <p style={{
+              padding: "12px 20px",
+              fontSize: "13px",
+              color: "#64748b",
+            }}>
+              Showing first 10 morphed records.
+            </p>
           </div>
         </div>
       )}
+
+      {/* Information */}
+      <div
+        className="classification-note"
+        style={{ marginTop: "25px" }}
+      >
+        <strong>Note:</strong> The generated dataset contains synthetic
+        values intended for software testing. It is not intended
+        for clinical use.
+      </div>
+
     </div>
   );
 }
-
-// Component styles
-const styles = {
-  page: {
-    width: "100%",
-    maxWidth: "1400px",
-    margin: "0 auto",
-    padding: "30px 20px",
-    boxSizing: "border-box",
-    color: "#1e293b",
-  },
-
-  header: {
-    marginBottom: "30px",
-  },
-
-  heading: {
-    fontSize: "30px",
-    fontWeight: "700",
-    marginBottom: "8px",
-  },
-
-  subtitle: {
-    color: "#64748b",
-    fontSize: "15px",
-  },
-
-  uploadCard: {
-    background: "#ffffff",
-    border: "1px solid #e2e8f0",
-    borderRadius: "14px",
-    padding: "30px",
-    textAlign: "center",
-    maxWidth: "650px",
-    margin: "0 auto 35px",
-    boxShadow: "0 4px 15px rgba(0,0,0,0.04)",
-  },
-
-  uploadIcon: {
-    display: "inline-flex",
-    padding: "15px",
-    borderRadius: "50%",
-    background: "#eff6ff",
-    color: "#2563eb",
-    marginBottom: "12px",
-  },
-
-  sectionHeading: {
-    fontSize: "21px",
-    margin: "5px 0",
-  },
-
-  description: {
-    color: "#64748b",
-    fontSize: "14px",
-    marginBottom: "22px",
-  },
-
-  fileLabel: {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: "9px",
-    padding: "12px 22px",
-    border: "1px solid #2563eb",
-    borderRadius: "8px",
-    color: "#2563eb",
-    fontWeight: "600",
-    cursor: "pointer",
-  },
-
-  fileInfo: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: "8px",
-    marginTop: "15px",
-    fontSize: "14px",
-    overflowWrap: "anywhere",
-  },
-
-  morphButton: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: "10px",
-    width: "100%",
-    padding: "13px",
-    marginTop: "22px",
-    background: "#2563eb",
-    color: "#ffffff",
-    border: "none",
-    borderRadius: "8px",
-    fontSize: "15px",
-    fontWeight: "600",
-  },
-
-  error: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: "8px",
-    color: "#dc2626",
-    background: "#fef2f2",
-    padding: "12px",
-    borderRadius: "8px",
-    marginTop: "18px",
-    fontSize: "14px",
-  },
-
-  success: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: "8px",
-    color: "#15803d",
-    background: "#f0fdf4",
-    padding: "12px",
-    borderRadius: "8px",
-    marginTop: "18px",
-    fontSize: "14px",
-  },
-
-  resultsSection: {
-    marginTop: "35px",
-  },
-
-  resultsHeading: {
-    fontSize: "24px",
-    marginBottom: "20px",
-  },
-
-  statsGrid: {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
-    gap: "15px",
-    marginBottom: "25px",
-  },
-
-  statCard: {
-    display: "flex",
-    flexDirection: "column",
-    gap: "7px",
-    background: "#ffffff",
-    border: "1px solid #e2e8f0",
-    borderRadius: "10px",
-    padding: "20px",
-  },
-
-  statNumber: {
-    fontSize: "25px",
-    fontWeight: "700",
-    color: "#2563eb",
-  },
-
-  statLabel: {
-    color: "#64748b",
-    fontSize: "13px",
-  },
-
-  comparisonGrid: {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 400px), 1fr))",
-    gap: "20px",
-    alignItems: "start",
-  },
-
-  previewCard: {
-    minWidth: 0,
-    background: "#ffffff",
-    border: "1px solid #e2e8f0",
-    borderRadius: "12px",
-    padding: "18px",
-    boxShadow: "0 3px 12px rgba(0,0,0,0.03)",
-  },
-
-  previewHeader: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "10px",
-    flexWrap: "wrap",
-  },
-
-  originalBadge: {
-    background: "#f1f5f9",
-    color: "#475569",
-    padding: "5px 10px",
-    borderRadius: "20px",
-    fontSize: "12px",
-    fontWeight: "600",
-  },
-
-  morphedBadge: {
-    background: "#dcfce7",
-    color: "#15803d",
-    padding: "5px 10px",
-    borderRadius: "20px",
-    fontSize: "12px",
-    fontWeight: "600",
-  },
-
-  fileName: {
-    color: "#64748b",
-    fontSize: "12px",
-    margin: "8px 0 15px",
-    overflowWrap: "anywhere",
-  },
-
-  tableContainer: {
-    width: "100%",
-    overflowX: "auto",
-    border: "1px solid #e2e8f0",
-    borderRadius: "7px",
-  },
-
-  table: {
-    width: "100%",
-    borderCollapse: "collapse",
-    fontSize: "12px",
-    textAlign: "left",
-  },
-
-  th: {
-    background: "#f1f5f9",
-    padding: "11px",
-    borderBottom: "1px solid #e2e8f0",
-    whiteSpace: "nowrap",
-  },
-
-  td: {
-    padding: "10px",
-    borderBottom: "1px solid #e2e8f0",
-    whiteSpace: "nowrap",
-    maxWidth: "220px",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-  },
-
-  previewNote: {
-    color: "#64748b",
-    fontSize: "12px",
-    marginTop: "10px",
-  },
-
-  downloadSection: {
-    display: "flex",
-    alignItems: "center",
-    flexWrap: "wrap",
-    gap: "15px",
-    background: "#ffffff",
-    border: "1px solid #bbf7d0",
-    borderRadius: "12px",
-    padding: "20px",
-    marginTop: "25px",
-  },
-
-  downloadButton: {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: "9px",
-    background: "#16a34a",
-    color: "#ffffff",
-    padding: "12px 18px",
-    border: "none",
-    borderRadius: "8px",
-    fontWeight: "600",
-    cursor: "pointer",
-  },
-};
 
 export default Morphing;
