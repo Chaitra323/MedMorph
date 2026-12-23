@@ -1,3 +1,4 @@
+
 import React, { useRef, useState } from "react";
 import {
   LayoutDashboard,
@@ -31,6 +32,7 @@ import Papa from "papaparse";
 import * as XLSX from "xlsx";
 
 import Classification from "./Classification";
+import Morphing from "./Morphing";
 import "./index.css";
 
 // --------------------------------------------------
@@ -88,7 +90,7 @@ export default function App() {
     file: null,
   });
 
-  // Automatic classification results
+  // Classification results
   const [classificationResults, setClassificationResults] = useState([]);
 
   // Morphing settings
@@ -154,12 +156,12 @@ export default function App() {
         file: file,
       });
 
-      // Clear previous results when a new file is uploaded
       setClassificationResults([]);
       setMorphedRows([]);
       setMorphCompleted(false);
 
       setActivePage("classification");
+
       showMessage(
         "Dataset uploaded successfully. Automatic classification is ready."
       );
@@ -216,7 +218,7 @@ export default function App() {
       };
 
       reader.onerror = () => {
-        showMessage("Unable to read the selected file.");
+        showMessage("Unable to read the Excel file.");
       };
 
       reader.readAsArrayBuffer(file);
@@ -348,9 +350,7 @@ export default function App() {
           <div className="panel-header">
             <div>
               <h2>Recent Dataset Records</h2>
-              <p>
-                Preview of the currently uploaded dataset.
-              </p>
+              <p>Preview of the currently uploaded dataset.</p>
             </div>
 
             {dataset.fileName && (
@@ -472,9 +472,7 @@ export default function App() {
 
           <h2>Upload your dataset</h2>
 
-          <p>
-            Select a CSV or Excel file from your computer.
-          </p>
+          <p>Select a CSV or Excel file from your computer.</p>
 
           <input
             ref={fileInputRef}
@@ -506,10 +504,7 @@ export default function App() {
               <p>Your currently loaded file.</p>
             </div>
 
-            <button
-              className="danger-btn"
-              onClick={clearDataset}
-            >
+            <button className="danger-btn" onClick={clearDataset}>
               <Trash2 size={16} />
               Remove Dataset
             </button>
@@ -567,7 +562,9 @@ export default function App() {
   );
 
   // --------------------------------------------------
-  // Masking function for data morphing
+  // Legacy frontend masking functions
+  // Retained to preserve existing application code.
+  // The active Morphing page now uses the Python backend.
   // --------------------------------------------------
 
   const maskSensitiveValue = (value, level) => {
@@ -591,10 +588,6 @@ export default function App() {
 
     return text.substring(0, 1) + "*".repeat(text.length - 1);
   };
-
-  // --------------------------------------------------
-  // Run basic frontend morphing
-  // --------------------------------------------------
 
   const handleMorph = () => {
     if (!dataset.rows.length) {
@@ -636,7 +629,7 @@ export default function App() {
   };
 
   // --------------------------------------------------
-  // Download CSV
+  // Download CSV / Excel
   // --------------------------------------------------
 
   const downloadCSV = (rows, fileName) => {
@@ -654,7 +647,8 @@ export default function App() {
   };
 
   // --------------------------------------------------
-  // Data Morphing page
+  // Legacy Data Morphing page
+  // The active route now renders Morphing.jsx.
   // --------------------------------------------------
 
   const renderMorphing = () => {
@@ -726,10 +720,7 @@ export default function App() {
                 </p>
               </div>
 
-              <button
-                className="primary-btn"
-                onClick={handleMorph}
-              >
+              <button className="primary-btn" onClick={handleMorph}>
                 <RefreshCw size={17} />
                 Start Data Morphing
               </button>
@@ -740,9 +731,7 @@ export default function App() {
                 <div className="panel-header">
                   <div>
                     <h2>Morphing Results</h2>
-                    <p>
-                      Preview of the transformed dataset.
-                    </p>
+                    <p>Preview of the transformed dataset.</p>
                   </div>
 
                   <span className="success-label">
@@ -778,7 +767,10 @@ export default function App() {
                 <button
                   className="primary-btn"
                   onClick={() =>
-                    downloadCSV(morphedRows, "MedMorph_Protected_Dataset.xlsx")
+                    downloadCSV(
+                      morphedRows,
+                      "MedMorph_Protected_Dataset.xlsx"
+                    )
                   }
                 >
                   <Download size={17} />
@@ -976,9 +968,7 @@ export default function App() {
         <div className="setting-row">
           <div>
             <strong>Current Dataset</strong>
-            <p>
-              {dataset.fileName || "No dataset uploaded"}
-            </p>
+            <p>{dataset.fileName || "No dataset uploaded"}</p>
           </div>
 
           <span className="setting-value">
@@ -998,10 +988,10 @@ export default function App() {
         <div className="setting-row">
           <div>
             <strong>Backend Connection</strong>
-            <p>Python FastAPI classification service.</p>
+            <p>Python FastAPI classification and morphing service.</p>
           </div>
 
-          <span className="setting-value">Connected</span>
+          <span className="setting-value">FastAPI</span>
         </div>
 
         <button
@@ -1032,7 +1022,7 @@ export default function App() {
         return renderClassification();
 
       case "morphing":
-        return renderMorphing();
+        return <Morphing />;
 
       case "reports":
         return renderReports();
@@ -1055,7 +1045,6 @@ export default function App() {
 
   return (
     <div className={`app-shell ${darkMode ? "dark" : "light"}`}>
-
       {/* Mobile overlay */}
 
       {sidebarOpen && (
@@ -1068,7 +1057,6 @@ export default function App() {
       {/* Sidebar */}
 
       <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
-
         <div className="brand">
           <div className="brand-icon">
             <ShieldCheck size={25} />
@@ -1087,9 +1075,7 @@ export default function App() {
           </button>
         </div>
 
-        <div className="sidebar-section-label">
-          MAIN MENU
-        </div>
+        <div className="sidebar-section-label">MAIN MENU</div>
 
         <nav className="sidebar-nav">
           {navigationItems.map((item) => {
@@ -1148,7 +1134,6 @@ export default function App() {
       {/* Main section */}
 
       <main className="main-content">
-
         {/* Topbar */}
 
         <header className="topbar">
@@ -1204,7 +1189,6 @@ export default function App() {
           {message}
         </div>
       )}
-
     </div>
   );
 }
